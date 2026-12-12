@@ -24,9 +24,10 @@ import sys
 import time
 
 HOME = os.path.expanduser("~")
-STORE = os.environ.get("DAYMEM_STORE", os.path.join(HOME, ".claude", "day-mem"))
-PROJECTS = os.environ.get("DAYMEM_PROJECTS", os.path.join(HOME, ".claude", "projects"))
-CLAUDE_MEM_DB = os.environ.get("DAYMEM_CLAUDE_MEM_DB", os.path.join(HOME, ".claude-mem", "claude-mem.db"))
+CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")  # a bot may run its own config dir
+STORE = os.environ.get("DAYMEM_STORE", os.path.join(CONFIG, "day-mem"))
+PROJECTS = os.environ.get("DAYMEM_PROJECTS", os.path.join(CONFIG, "projects"))
+CLAUDE_MEM_DB = os.environ.get("DAYMEM_CLAUDE_MEM_DB", "")  # set to pin one database; otherwise they are found
 KEEP_DAYS = int(os.environ.get("DAYMEM_KEEP_DAYS", "7"))       # day lines older than this fold into a week line
 KEEP_WEEKS = int(os.environ.get("DAYMEM_KEEP_WEEKS", "8"))     # week lines older than this fold into a month line
 LOOKBACK = int(os.environ.get("DAYMEM_LOOKBACK", "7"))         # never summarize chats further back on its own
@@ -66,6 +67,48 @@ def redact(s):
 def mangle(path):
     """Claude Code's folder name for a working directory: every non-alphanumeric becomes '-'."""
     return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def claude_mem_dbs(cwd=None):
+    """Every claude-mem database this folder might have written to. claude-mem keeps one per data dir, and a
+    setup can give each bot its own (CLAUDE_MEM_DATA_DIR), so look in all the usual places."""
+    if CLAUDE_MEM_DB:
+        return [p for p in CLAUDE_MEM_DB.split(os.pathsep) if os.path.isfile(p)]
+    dirs = [os.environ.get("CLAUDE_MEM_DATA_DIR"), os.path.join(HOME, ".claude-mem"),
+            os.path.join(CONFIG, ".claude-mem"), os.path.join(CONFIG, "claude-mem")]
+    if cwd:
+        dirs += [os.path.join(cwd, ".claude-mem"), os.path.join(cwd, ".claude", ".claude-mem")]
+    try:
+        dirs += [os.path.join(HOME, n) for n in os.listdir(HOME) if n.startswith(".claude-mem")]
+    except OSError:
+        pass
+    found = [os.environ["CLAUDE_MEM_DB"]] if os.path.isfile(os.environ.get("CLAUDE_MEM_DB", "")) else []
+    for d in dirs:
+        p = os.path.join(d, "claude-mem.db") if d else ""
+        if p and os.path.isfile(p):
+            found.append(p)
+    seen, out = set(), []
+    for p in found:
+        r = os.path.realpath(p)
+        if r not in seen:
+            seen.add(r)
+            out.append(p)
+    return out
+
+
+def folder_cwd(project_dir):
+    """The working directory a project folder's chats ran in, read from the first transcript that says."""
+    try:
+        for name in sorted(os.listdir(project_dir)):
+            if name.endswith(".jsonl"):
+                with open(os.path.join(project_dir, name), "rb") as f:
+                    for _, raw in zip(range(50), f):
+                        m = re.search(rb'"cwd":\s*"([^"]+)"', raw)
+                        if m:
+                            return m.group(1).decode("utf-8", "ignore")
+    except OSError:
+        pass
+    return None
 
 
 # ---------- files ----------
@@ -532,11 +575,12 @@ def seed(project_dir):
     if seeded(load(path)[1]):
         return 0
     rows = memory_file_rows(project_dir)
-    if os.path.exists(CLAUDE_MEM_DB):
+    for db in claude_mem_dbs(folder_cwd(project_dir)):
         try:
-            rows += claude_mem_rows(CLAUDE_MEM_DB).get(os.path.basename(project_dir), [])
+            rows += claude_mem_rows(db).get(os.path.basename(project_dir), [])
         except sqlite3.Error as e:
-            print(f"day-mem: claude-mem database unreadable: {e}", file=sys.stderr)
+            print(f"day-mem: claude-mem database {db} unreadable: {e}", file=sys.stderr)
+    rows = sorted(set(rows))  # the same summary can sit in more than one database
     if not rows:
         entries, meta = load(path)
         meta["seeded"] = "nothing to import"
@@ -731,7 +775,7 @@ def doctor():
     print(f"claude version: {subprocess.run([c, '--version'], capture_output=True, text=True).stdout.strip()}")
     n = len([f for f in os.listdir(STORE) if f.endswith('.md')]) if os.path.isdir(STORE) else 0
     print(f"memory folder: {STORE} ({n} files)")
-    print(f"claude-mem database: {CLAUDE_MEM_DB if os.path.exists(CLAUDE_MEM_DB) else 'none'}")
+    print(f"claude-mem databases: {', '.join(claude_mem_dbs(os.getcwd())) or 'none'}")
     try:
         print(f"test summary call: {ask('Reply with exactly: day-mem ok', 'ping')}")
     except Exception as e:
@@ -761,13 +805,18 @@ def main(argv):
         print(f"day-mem: added {fill(argv[2])} line(s) for {os.path.basename(argv[2])}")
         return 0
     if cmd == "import-claude-mem":
-        if not os.path.exists(CLAUDE_MEM_DB):
-            print(f"no claude-mem database at {CLAUDE_MEM_DB}")
+        dbs = claude_mem_dbs(os.getcwd())
+        if not dbs:
+            print("no claude-mem database found (set DAYMEM_CLAUDE_MEM_DB to point at one)")
             return 1
-        rows = claude_mem_rows(CLAUDE_MEM_DB)
+        rows = {}
+        for db in dbs:
+            for k, v in claude_mem_rows(db).items():
+                rows.setdefault(k, []).extend(v)
         keys = list(rows) if "--all" in argv else [mangle(os.getcwd())]
         for k in keys:
-            print(f"{k}: {import_claude_mem(k, rows.get(k, []))} line(s) from {len(rows.get(k, []))} summaries")
+            r = sorted(set(rows.get(k, [])))
+            print(f"{k}: {import_claude_mem(k, r)} line(s) from {len(r)} summaries")
         return 0
     if cmd == "recall":
         return recall(argv[2:])

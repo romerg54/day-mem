@@ -66,7 +66,7 @@ Nothing is thrown away. Every line that gets folded into a shorter one moves to 
 
 You keep your history. The first time day-mem runs in a folder, it seeds itself once, in the background, from what is already on your machine:
 
-- **claude-mem:** the session summaries in `~/.claude-mem/claude-mem.db`, read-only.
+- **claude-mem:** the session summaries in every claude-mem database it can find, read-only: `~/.claude-mem/`, `$CLAUDE_MEM_DATA_DIR`, `~/.claude-mem-*/`, and a `.claude-mem/` folder inside the project. If each of your bots keeps its own claude-mem store, each one gets its own history. To point at a database somewhere else, set `DAYMEM_CLAUDE_MEM_DB` (several paths are allowed, separated by `:`).
 - **claude-memory and Claude Code memory files:** the notes in `~/.claude/projects/<folder>/memory/`. `MEMORY.md` itself is skipped, because Claude Code already loads it.
 
 Older history becomes week lines (last 8 weeks) and month lines (before that). On a real claude-mem database, 3,961 session summaries became 11 lines in about 40 seconds.
@@ -107,6 +107,8 @@ python3 <plugin>/scripts/daymem.py fill ~/.claude/projects/<folder>   # summariz
 DAYMEM_LOOKBACK=30 python3 <plugin>/scripts/daymem.py fill <dir>      # start with more history
 python3 <plugin>/scripts/daymem.py doctor                        # check that summaries work here
 ```
+
+Memory lives next to your Claude Code config, so a bot that runs with its own `CLAUDE_CONFIG_DIR` keeps its own memory too.
 
 Settings (env vars): `DAYMEM_KEEP_DAYS` (7), `DAYMEM_KEEP_WEEKS` (8), `DAYMEM_NOTE_EVERY` (25000 characters), `DAYMEM_LOOKBACK` (7), `DAYMEM_MODEL` (haiku), `DAYMEM_STORE` (`~/.claude/day-mem`).
 
