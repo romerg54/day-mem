@@ -94,7 +94,7 @@ class Base(unittest.TestCase):
         return len(read(self.calls).splitlines())
 
     def module(self):
-        self.saved_path = os.environ["PATH"]
+        self.saved_path = self.__dict__.get("saved_path", os.environ["PATH"])
         for k in ("DAYMEM_STORE", "DAYMEM_PROJECTS", "DAYMEM_CLAUDE_MEM_DB", "DAYMEM_CODEX_HOME",
                   "DAYMEM_CURSOR_PROJECTS", "PATH"):
             os.environ[k] = self.env[k]  # in-process calls must hit the fake claude too
@@ -248,6 +248,41 @@ class ImportClaudeMem(Base):
                 break
             time.sleep(0.1)
         self.assertIn("seeded", read(self.memfile))
+
+    def test_finds_each_bots_own_claude_mem_database(self):
+        # Two bots, each with its own claude-mem data dir: one via CLAUDE_MEM_DATA_DIR, one inside its folder.
+        home = os.path.join(self.tmp, "home")
+        bot_cwd = os.path.join(home, "bots", "Work")
+        os.makedirs(os.path.join(bot_cwd, ".claude-mem"))
+        self.make_db("/Users/me/Work")
+        os.replace(self.db, os.path.join(bot_cwd, ".claude-mem", "claude-mem.db"))
+        self.transcript("t.jsonl", [dict(user(self.d1, "hi"), cwd=bot_cwd)])
+        env = dict(self.env, HOME=home)
+        env.pop("DAYMEM_CLAUDE_MEM_DB")
+        self.run_cmd("fill", self.proj, env=env)
+        m = self.module()
+        entries, meta = m.load(self.memfile)
+        self.assertTrue(any("Imported" in v for v in entries.values()), read(self.memfile))
+        other = os.path.join(self.tmp, "otherdata")
+        os.makedirs(other)
+        open(os.path.join(other, "claude-mem.db"), "w").close()
+        os.environ["CLAUDE_MEM_DATA_DIR"] = other
+        os.environ.pop("DAYMEM_CLAUDE_MEM_DB", None)
+        try:
+            m = self.module_unpinned(home)
+            dbs = m.claude_mem_dbs(bot_cwd)
+            self.assertEqual(len(dbs), 2)
+        finally:
+            os.environ.pop("CLAUDE_MEM_DATA_DIR", None)
+
+    def module_unpinned(self, home):
+        self.saved_home = os.environ.get("HOME")
+        os.environ["HOME"] = home
+        os.environ.pop("DAYMEM_CLAUDE_MEM_DB", None)
+        import daymem
+        m = importlib.reload(daymem)
+        os.environ["HOME"] = self.saved_home
+        return m
 
     def test_seeds_from_claude_code_memory_files_without_claude_mem(self):
         mem = os.path.join(self.proj, "memory")
