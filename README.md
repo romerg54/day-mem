@@ -1,4 +1,21 @@
-# day-mem
+<p align="center">
+  <img src="assets/banner.svg" alt="day-mem: a memory brain for Claude Code. Sharp today, packed tighter as it ages." width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/romerg54/day-mem/actions/workflows/test.yml"><img src="https://github.com/romerg54/day-mem/actions/workflows/test.yml/badge.svg" alt="tests"></a>
+  <img src="https://img.shields.io/badge/Claude%20Code-plugin-7c5cff" alt="Claude Code plugin">
+  <img src="https://img.shields.io/badge/python-3.9%2B-3776ab" alt="Python 3.9+">
+  <img src="https://img.shields.io/badge/dependencies-0-3fb950" alt="zero dependencies">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <b>Install in 10 seconds:</b><br>
+  <code>claude plugin marketplace add romerg54/day-mem && claude plugin install day-mem@day-mem</code>
+</p>
+
+---
 
 A memory brain for Claude Code that lives on your own computer and works like a real one. Today's memory is sharp and detailed. As days get further away, it packs them tighter: today's notes become one line for the day, days become a line per week, and weeks become a line per month. Every new session starts already knowing your recent days, the weeks before them and every month before that, in about 1,500 tokens.
 
@@ -26,6 +43,8 @@ notes from chats not yet folded into a day line:
 Nothing is thrown away. Every line that gets folded into a shorter one moves to `<folder>.archive.md`, and the full chats stay where Claude Code keeps them.
 
 ## Why it is cheap
+
+<p align="center"><img src="assets/compare.svg" alt="A typical memory plugin makes a model call on most tool calls; day-mem makes a few small Haiku calls per folder per day" width="100%"></p>
 
 | | day-mem | typical memory plugins |
 |---|---|---|
@@ -101,14 +120,28 @@ All in `~/.claude/day-mem/`, plain text:
 - Passwords, API keys, tokens and private keys are masked before anything is summarized, saved or shown by recall.
 - The only model call is `claude -p` on your machine, on your plan. No telemetry, no account, no server.
 
-## Test
+## Roadmap
+
+Ideas we want help with. Each one is an open issue, and several are labeled **good first issue**:
+
+- `/day-mem` slash command to show or edit memory from inside Claude Code
+- Windows CI, plus a PowerShell-friendly hook command
+- A shared "everything I did today" line across all folders
+- Export memory to Obsidian or Markdown journals
+- Read Codex and Cursor chat logs, not only Claude Code's
+
+## Contributing
+
+Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), pick an issue, and run the tests:
 
 ```sh
 python3 -m unittest discover tests
 ```
 
-The tests use a fake `claude`, so they make no model calls.
+The tests use a fake `claude`, so they make no model calls. One rule above all: keep it small and cheap. No new dependencies, no always-on process, and no growth in what gets loaded each session.
+
+If day-mem saves you tokens, a ⭐ helps other people find it.
 
 ## License
 
-MIT
+MIT. See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.

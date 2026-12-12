@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <rect width="1280" height="360" rx="20" fill="#0d1117"/>
+  <text x="640" y="56" font-size="28" font-weight="700" fill="#e6edf3" text-anchor="middle">What a day of memory costs</text>
+
+  <g font-size="20">
+    <text x="80" y="128" fill="#c9d1d9">Typical memory plugin</text>
+    <rect x="360" y="104" width="820" height="36" rx="8" fill="#f85149" fill-opacity="0.8"/>
+    <text x="1170" y="129" fill="#ffffff" text-anchor="end" font-weight="700">a model call on most tool calls</text>
+
+    <text x="80" y="204" fill="#c9d1d9">day-mem</text>
+    <rect x="360" y="180" width="46" height="36" rx="8" fill="#3fb950"/>
+    <text x="420" y="205" fill="#3fb950" font-weight="700">a few small Haiku calls per folder</text>
+  </g>
+
+  <g font-size="18" fill="#8b949e">
+    <text x="80" y="282">Loaded per session</text>
+    <text x="360" y="282" fill="#e6edf3">~1.5K tokens, flat for years</text>
+    <text x="80" y="318">On disk</text>
+    <text x="360" y="318" fill="#e6edf3">a few KB of plain text you can read and edit</text>
+    <text x="820" y="282">Exact details</text>
+    <text x="980" y="282" fill="#e6edf3">local recall, 0 tokens</text>
+    <text x="820" y="318">Runs between sessions</text>
+    <text x="1040" y="318" fill="#e6edf3">nothing</text>
+  </g>
+</svg>

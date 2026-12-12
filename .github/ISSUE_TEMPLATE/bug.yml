@@ -1,0 +1,22 @@
+name: Bug report
+description: Something in day-mem is not working
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `daymem.py doctor`
+      description: Run `python3 ~/.claude/plugins/cache/day-mem/day-mem/*/scripts/daymem.py doctor` and paste the result. Check it for anything private first.
+      render: text
+  - type: input
+    id: env
+    attributes:
+      label: OS and Claude Code version
+      placeholder: macOS 15, Claude Code 2.1.x

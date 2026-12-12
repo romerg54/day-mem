@@ -1,0 +1,15 @@
+name: Idea
+description: Suggest a way to make day-mem better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: moment
+    attributes:
+      label: The moment it would help
+      description: Tell us about a time Claude forgot something, or memory cost more than it should have.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
