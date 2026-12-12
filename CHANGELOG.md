@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Day lines and `recall` now also cover Codex rollout logs and Cursor agent transcripts for the folder, not only Claude Code transcripts.
+
 ## 1.3.0
 - First run in a folder seeds memory automatically from claude-mem and from Claude Code memory files (the claude-memory plugin), once, in the background.
 - A missing or unreadable claude-mem database no longer blocks the first run.
