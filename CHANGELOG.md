@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+- First run in a folder seeds memory automatically from claude-mem and from Claude Code memory files (the claude-memory plugin), once, in the background.
+- A missing or unreadable claude-mem database no longer blocks the first run.
+
 ## 1.2.0
 - Notes during the day: recap notes ("done X; Next: Y") while you work, before compaction and at session end.
 - Day lines are built from the day's notes when there are any, which is much cheaper than rereading the chat.

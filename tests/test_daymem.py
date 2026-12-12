@@ -119,6 +119,7 @@ class Fill(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(read(self.memfile).splitlines(), [
             f"# checked-through: {self.d2}",
+            "# seeded: nothing to import",
             f"{self.d1} | Day from 2 asks, shipped / done",
             f"{self.d2} | Day from 1 asks, shipped / done"])
         self.assertEqual(set(read(self.calls).split()), {"1"})  # our own claude -p is marked as a child
@@ -223,7 +224,7 @@ class ImportClaudeMem(Base):
         self.run_cmd("fill", self.proj)
         m = self.module()
         entries, meta = m.load(self.memfile)
-        self.assertIn("claude-mem-imported", meta)
+        self.assertIn("seeded", meta)
         kinds = sorted(m.kind(k) for k in entries)
         self.assertIn("month", kinds)                            # 200/199/120 days back: months
         self.assertIn("week", kinds)                             # 40/39/20 days back: weeks
@@ -237,10 +238,28 @@ class ImportClaudeMem(Base):
         hook = json.dumps({"transcript_path": os.path.join(self.proj, "s.jsonl")})
         self.run_cmd("session-start", stdin=hook)
         for _ in range(50):
-            if "claude-mem-imported" in read(self.memfile):
+            if "seeded" in read(self.memfile):
                 break
             time.sleep(0.1)
-        self.assertIn("claude-mem-imported", read(self.memfile))
+        self.assertIn("seeded", read(self.memfile))
+
+    def test_seeds_from_claude_code_memory_files_without_claude_mem(self):
+        mem = os.path.join(self.proj, "memory")
+        os.makedirs(mem)
+        old = time.time() - 120 * 86400
+        for name, desc in (("project_billing", "Invoices go out Fridays"), ("MEMORY", "index, skipped")):
+            p = os.path.join(mem, name + ".md")
+            with open(p, "w") as f:
+                f.write(f"---\nname: {name}\ndescription: {desc}\n---\nbody\n")
+            os.utime(p, (old, old))
+        m = self.module()
+        rows = m.memory_file_rows(self.proj)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("Invoices go out Fridays", rows[0][1])
+        self.run_cmd("fill", self.proj)
+        entries, meta = m.load(self.memfile)
+        self.assertIn("seeded", meta)
+        self.assertEqual([m.kind(k) for k in entries], ["month"])
 
 
 class Rollup(Base):

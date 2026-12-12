@@ -62,17 +62,22 @@ Nothing is thrown away. Every line that gets folded into a shorter one moves to 
 - **Every model call** is `claude -p --model haiku` on your own Claude Code plan, with tools, MCP servers, hooks and plugins off. It only summarizes. Anything that looks like a password, key or token is masked first.
 - **If summaries start failing** (for example, Claude Code got logged out), the next session start says so in one line and points to `doctor`.
 
-## Coming from claude-mem?
+## Coming from claude-mem or claude-memory?
 
-On first use in a folder, day-mem finds `~/.claude-mem/claude-mem.db` and turns that folder's history into week lines (last 8 weeks) and month lines (older). It reads the database read-only and does this once. On a real database, 3,961 session summaries became 11 lines in about 40 seconds.
+You keep your history. The first time day-mem runs in a folder, it seeds itself once, in the background, from what is already on your machine:
 
-To import every folder at once:
+- **claude-mem:** the session summaries in `~/.claude-mem/claude-mem.db`, read-only.
+- **claude-memory and Claude Code memory files:** the notes in `~/.claude/projects/<folder>/memory/`. `MEMORY.md` itself is skipped, because Claude Code already loads it.
+
+Older history becomes week lines (last 8 weeks) and month lines (before that). On a real claude-mem database, 3,961 session summaries became 11 lines in about 40 seconds.
+
+To seed every folder at once instead of waiting for each one's first session:
 
 ```sh
 python3 <plugin>/scripts/daymem.py import-claude-mem --all
 ```
 
-After that, you can uninstall claude-mem. day-mem does not need its database.
+After that, you can uninstall the old plugin. day-mem does not need its database.
 
 ## Install
 

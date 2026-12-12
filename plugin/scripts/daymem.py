@@ -5,7 +5,7 @@
 
   daymem.py session-start                  hook: print the memory, start a background fill if needed
   daymem.py checkpoint                     hook (Stop/PreCompact/SessionEnd): note the chat so far, when worth it
-  daymem.py fill <project_dir>             import claude-mem once, summarize finished days, roll up old ones
+  daymem.py fill <project_dir>             seed once (claude-mem, memory files), summarize days, roll up
   daymem.py import-claude-mem [--all]      bring in history from a claude-mem database
   daymem.py recall <words> [options]       exact words from past chats, no model call
   daymem.py show [project_dir]             print the memory file
@@ -473,7 +473,7 @@ def import_claude_mem(key, rows, today=None):
         if not lk.got:
             return 0
         entries, meta = load(path)
-        if meta.get("claude-mem-imported"):
+        if seeded(meta):
             return 0
         starts = [period_start(k) for k in entries]
         cutoff = min(starts + [(today - dt.timedelta(days=LOOKBACK)).isoformat()])
@@ -495,19 +495,51 @@ def import_claude_mem(key, rows, today=None):
                              f"<summaries>\n{squeeze(sorted(buckets[k]))}\n</summaries>")
             calls += 1
             save(path, entries, meta)
-        meta["claude-mem-imported"] = today.isoformat()
+        meta["seeded"] = today.isoformat()
         save(path, entries, meta)
         return calls
 
 
-def maybe_import(project_dir):
+def memory_file_rows(project_dir):
+    """Claude Code's own memory files (also where the claude-memory plugin keeps them): one dated row per file,
+    from its name and description. MEMORY.md is skipped; Claude Code already loads it every session."""
+    rows, d = [], os.path.join(project_dir, "memory")
+    try:
+        names = [n for n in os.listdir(d) if n.endswith(".md") and n != "MEMORY.md"]
+    except OSError:
+        return rows
+    for n in names:
+        p = os.path.join(d, n)
+        try:
+            head = open(p, encoding="utf-8", errors="ignore").read(2000)
+        except OSError:
+            continue
+        m = re.search(r"^description:\s*[\"']?(.+?)[\"']?\s*$", head, re.M)
+        what = m.group(1) if m else re.sub(r"^---.*?---", "", head, flags=re.S).strip()[:200]
+        day = dt.date.fromtimestamp(os.path.getmtime(p)).isoformat()
+        rows.append((day, clean(f"memory {n[:-3]}: {what}", 300)))
+    return rows
+
+
+def seeded(meta):
+    return meta.get("seeded") or meta.get("claude-mem-imported")
+
+
+def seed(project_dir):
+    """First run in a folder: bring in what other memory tools already know, once. Sources: claude-mem's
+    database and Claude Code's memory files (claude-memory plugin). Older history becomes week and month lines."""
     path = mem_path(project_dir)
-    if not os.path.exists(CLAUDE_MEM_DB) or load(path)[1].get("claude-mem-imported"):
+    if seeded(load(path)[1]):
         return 0
-    rows = claude_mem_rows(CLAUDE_MEM_DB).get(os.path.basename(project_dir), [])
+    rows = memory_file_rows(project_dir)
+    if os.path.exists(CLAUDE_MEM_DB):
+        try:
+            rows += claude_mem_rows(CLAUDE_MEM_DB).get(os.path.basename(project_dir), [])
+        except sqlite3.Error as e:
+            print(f"day-mem: claude-mem database unreadable: {e}", file=sys.stderr)
     if not rows:
         entries, meta = load(path)
-        meta["claude-mem-imported"] = "nothing"
+        meta["seeded"] = "nothing to import"
         save(path, entries, meta)
         return 0
     return import_claude_mem(os.path.basename(project_dir), rows)
@@ -563,7 +595,7 @@ def fill(project_dir):
     os.makedirs(STORE, exist_ok=True)
     added = 0
     try:
-        maybe_import(project_dir)
+        seed(project_dir)
         path = mem_path(project_dir)
         with Lock(path) as lk:
             if not lk.got:
@@ -633,7 +665,7 @@ def session_start():
         return
     path = mem_path(project_dir)
     entries, meta = load(path)
-    first = not os.path.exists(path) and os.path.exists(CLAUDE_MEM_DB)
+    first = not seeded(meta)  # first run here: seed from claude-mem / memory files in the background
     if missing_days(entries, meta) or first:
         spawn("fill", project_dir)
     notes = load_notes(path)
