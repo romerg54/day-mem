@@ -1,0 +1,16 @@
+{
+  "name": "day-mem",
+  "version": "1.2.0",
+  "description": "Local memory brain: sharp notes today, one line per day, then per week, then per month. Imports claude-mem. No server, no database, no subscription.",
+  "author": {
+    "name": "Trinity AI Solutions"
+  },
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "daily",
+    "summary"
+  ],
+  "repository": "https://github.com/romerg54/day-mem",
+  "homepage": "https://github.com/romerg54/day-mem"
+}

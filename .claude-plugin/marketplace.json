@@ -1,0 +1,14 @@
+{
+  "name": "day-mem",
+  "owner": {
+    "name": "Trinity AI Solutions",
+    "url": "https://github.com/romerg54"
+  },
+  "plugins": [
+    {
+      "name": "day-mem",
+      "source": "./plugin",
+      "description": "One line of memory per day, per project."
+    }
+  ]
+}
