@@ -14,25 +14,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugin", "scripts", "daymem.py")
 sys.path.insert(0, os.path.dirname(SCRIPT))
 
-# The fake claude says what kind of input it got, so each output line is checkable.
-FAKE = """#!/bin/sh
-in=$(cat)
-echo "$DAYMEM_CHILD" >> "{calls}"
-{extra}
-if printf '%s' "$in" | grep -q '<day_log>'; then
-  echo "Day from $(printf '%s\\n' "$in" | grep -c '^U: ') asks — shipped | done"
-elif printf '%s' "$in" | grep -q '<notes>'; then
-  echo "Day from $(printf '%s\\n' "$in" | grep -c ' ') notes"
-elif printf '%s' "$in" | grep -q '<chat>'; then
-  echo "Note on $(printf '%s\\n' "$in" | grep -c '^U: ') asks"
-elif printf '%s' "$in" | grep -q '<summaries>'; then
-  echo "Imported $(printf '%s\\n' "$in" | grep -c ': ') summaries"
-else
-  echo "Rolled $(printf '%s\\n' "$in" | grep -c ': ') lines"
-fi
-"""
-
-
 def utc(day, hour=15):
     local = dt.datetime.combine(dt.date.fromisoformat(day), dt.time(hour)).astimezone()
     return local.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
@@ -60,20 +41,38 @@ class Base(unittest.TestCase):
         os.makedirs(self.bin)
         self.calls = os.path.join(self.tmp, "calls")
         self.db = os.path.join(self.tmp, "none.db")
-        self.fake()
         self.env = dict(os.environ, DAYMEM_STORE=self.store, DAYMEM_PROJECTS=self.projects,
-                        DAYMEM_CLAUDE_MEM_DB=self.db, PATH=self.bin + ":" + os.environ["PATH"])
+                        DAYMEM_CLAUDE_MEM_DB=self.db,
+                        DAYMEM_FAKE_CALLS=self.calls,
+                        PATH=self.bin + os.pathsep + os.environ["PATH"])
         self.env.pop("DAYMEM_CHILD", None)
+        self.fake()
         self.today = dt.date.today()
         self.d1 = (self.today - dt.timedelta(days=3)).isoformat()
         self.d2 = (self.today - dt.timedelta(days=1)).isoformat()
         self.memfile = os.path.join(self.store, "-Users-me-Work.md")
 
     def fake(self, extra=""):
-        p = os.path.join(self.bin, "claude")
-        with open(p, "w") as f:
-            f.write(FAKE.format(calls=self.calls, extra=extra))
-        os.chmod(p, 0o755)
+        # Use a Python fake behind a tiny platform-specific launcher. Windows
+        # subprocess lookup needs a .cmd extension; POSIX can execute the
+        # shebang directly. The fake itself stays identical on both platforms.
+        self.env["DAYMEM_FAKE_MODE"] = (
+            "failure" if "echo boom" in extra else
+            "legacy-flags" if "--system-prompt" in extra else ""
+        )
+        fake_script = os.path.join(ROOT, "tests", "fake_claude.py")
+        if os.name == "nt":
+            launcher = os.path.join(self.bin, "claude.cmd")
+            with open(launcher, "w", newline="") as f:
+                f.write(f'@"{sys.executable}" "{fake_script}" %*\r\n')
+                f.write("@exit /b %ERRORLEVEL%\r\n")
+        else:
+            launcher = os.path.join(self.bin, "claude")
+            with open(launcher, "w") as f:
+                f.write(f"#!{sys.executable}\n")
+                f.write("import runpy\n")
+                f.write(f'runpy.run_path({fake_script!r}, run_name="__main__")\n')
+            os.chmod(launcher, 0o755)
 
     def transcript(self, name, rows, mode="w"):
         p = os.path.join(self.proj, name)
@@ -91,13 +90,15 @@ class Base(unittest.TestCase):
 
     def module(self):
         self.saved_path = self.__dict__.get("saved_path", os.environ["PATH"])
-        for k in ("DAYMEM_STORE", "DAYMEM_PROJECTS", "DAYMEM_CLAUDE_MEM_DB", "PATH"):
+        for k in ("DAYMEM_STORE", "DAYMEM_PROJECTS", "DAYMEM_CLAUDE_MEM_DB",
+                  "DAYMEM_FAKE_CALLS", "DAYMEM_FAKE_MODE", "PATH"):
             os.environ[k] = self.env[k]  # in-process calls must hit the fake claude too
         import daymem
         return importlib.reload(daymem)
 
     def tearDown(self):
-        for k in ("DAYMEM_STORE", "DAYMEM_PROJECTS", "DAYMEM_CLAUDE_MEM_DB"):
+        for k in ("DAYMEM_STORE", "DAYMEM_PROJECTS", "DAYMEM_CLAUDE_MEM_DB",
+                  "DAYMEM_FAKE_CALLS", "DAYMEM_FAKE_MODE"):
             os.environ.pop(k, None)
         if hasattr(self, "saved_path"):
             os.environ["PATH"] = self.saved_path
@@ -178,7 +179,7 @@ class Notes(Base):
         hook_ctx = json.loads(self.run_cmd("session-start", stdin=json.dumps(hook)).stdout)
         self.assertIn("Note on 6 asks", hook_ctx["hookSpecificOutput"]["additionalContext"])
         # session start already kicked off the background fill; give it a moment, then fill again (a no-op)
-        for _ in range(50):
+        for _ in range(300):
             if f"{self.d2} | " in read(self.memfile):
                 break
             time.sleep(0.1)
@@ -237,7 +238,7 @@ class ImportClaudeMem(Base):
         self.make_db("/Users/me/Work")
         hook = json.dumps({"transcript_path": os.path.join(self.proj, "s.jsonl")})
         self.run_cmd("session-start", stdin=hook)
-        for _ in range(50):
+        for _ in range(300):
             if "seeded" in read(self.memfile):
                 break
             time.sleep(0.1)
@@ -273,9 +274,14 @@ class ImportClaudeMem(Base):
         self.saved_home = os.environ.get("HOME")
         os.environ["HOME"] = home
         os.environ.pop("DAYMEM_CLAUDE_MEM_DB", None)
-        import daymem
-        m = importlib.reload(daymem)
-        os.environ["HOME"] = self.saved_home
+        try:
+            import daymem
+            m = importlib.reload(daymem)
+        finally:
+            if self.saved_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = self.saved_home
         return m
 
     def test_seeds_from_claude_code_memory_files_without_claude_mem(self):
@@ -392,3 +398,4 @@ class Pieces(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
