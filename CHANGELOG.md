@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Day lines and `recall` now also cover Codex rollout logs and Cursor agent transcripts for the folder, not only Claude Code transcripts.
+
 ## 1.4.0
 - Finds every claude-mem database: `~/.claude-mem`, `$CLAUDE_MEM_DATA_DIR`, `~/.claude-mem-*`, and a project's own `.claude-mem`. Setups where each bot has its own store now import correctly.
 - Memory follows `CLAUDE_CONFIG_DIR`, so bots with their own config dir keep their own memory.

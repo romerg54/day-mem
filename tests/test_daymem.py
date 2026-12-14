@@ -1,6 +1,7 @@
 """Run: python3 -m unittest discover tests   (uses a fake `claude` on PATH, no model calls)"""
 import datetime as dt
 import importlib
+import io
 import json
 import os
 import sqlite3
@@ -60,9 +61,12 @@ class Base(unittest.TestCase):
         os.makedirs(self.bin)
         self.calls = os.path.join(self.tmp, "calls")
         self.db = os.path.join(self.tmp, "none.db")
+        self.codex_home = os.path.join(self.tmp, "codex")
+        self.cursor_projects = os.path.join(self.tmp, "cursor-projects")
         self.fake()
         self.env = dict(os.environ, DAYMEM_STORE=self.store, DAYMEM_PROJECTS=self.projects,
-                        DAYMEM_CLAUDE_MEM_DB=self.db, PATH=self.bin + ":" + os.environ["PATH"])
+                        DAYMEM_CLAUDE_MEM_DB=self.db, DAYMEM_CODEX_HOME=self.codex_home,
+                        DAYMEM_CURSOR_PROJECTS=self.cursor_projects, PATH=self.bin + ":" + os.environ["PATH"])
         self.env.pop("DAYMEM_CHILD", None)
         self.today = dt.date.today()
         self.d1 = (self.today - dt.timedelta(days=3)).isoformat()
@@ -91,13 +95,15 @@ class Base(unittest.TestCase):
 
     def module(self):
         self.saved_path = self.__dict__.get("saved_path", os.environ["PATH"])
-        for k in ("DAYMEM_STORE", "DAYMEM_PROJECTS", "DAYMEM_CLAUDE_MEM_DB", "PATH"):
+        for k in ("DAYMEM_STORE", "DAYMEM_PROJECTS", "DAYMEM_CLAUDE_MEM_DB", "DAYMEM_CODEX_HOME",
+                  "DAYMEM_CURSOR_PROJECTS", "PATH"):
             os.environ[k] = self.env[k]  # in-process calls must hit the fake claude too
         import daymem
         return importlib.reload(daymem)
 
     def tearDown(self):
-        for k in ("DAYMEM_STORE", "DAYMEM_PROJECTS", "DAYMEM_CLAUDE_MEM_DB"):
+        for k in ("DAYMEM_STORE", "DAYMEM_PROJECTS", "DAYMEM_CLAUDE_MEM_DB", "DAYMEM_CODEX_HOME",
+                  "DAYMEM_CURSOR_PROJECTS"):
             os.environ.pop(k, None)
         if hasattr(self, "saved_path"):
             os.environ["PATH"] = self.saved_path
@@ -344,6 +350,143 @@ class Hook(Base):
         hook = json.dumps({"transcript_path": os.path.join(self.proj, "s.jsonl")})
         r = self.run_cmd("session-start", stdin=hook)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+
+def blob(rows):
+    return io.BytesIO("".join(json.dumps(r) + "\n" for r in rows).encode())
+
+
+def cursor_ts(day, hour=10):
+    local = dt.datetime.combine(dt.date.fromisoformat(day), dt.time(hour)).astimezone()
+    off = local.utcoffset() or dt.timedelta(0)
+    sign, off = ("-", -off) if off < dt.timedelta(0) else ("+", off)
+    zone = f"UTC{sign}{int(off.total_seconds() // 3600)}"
+    if off.total_seconds() % 3600:
+        zone += f":{int(off.total_seconds() % 3600 // 60):02d}"
+    return local.strftime(f"%A, %b %d, %Y, %I:%M %p ({zone})")
+
+
+class OtherAgents(Base):
+    """Codex rollouts and Cursor agent transcripts read like Claude Code turns."""
+
+    def codex_msg(self, day, text, role="user", hour=15):
+        kind = "input_text" if role == "user" else "output_text"
+        return {"timestamp": utc(day, hour), "type": "response_item",
+                "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}}
+
+    def codex_event(self, day, text, what="user_message", hour=15):
+        return {"timestamp": utc(day, hour), "type": "event_msg",
+                "payload": {"type": what, "message": text}}
+
+    def codex_file(self, rows, cwd="/Users/me/Work", name="rollout-a.jsonl"):
+        p = os.path.join(self.codex_home, "sessions", "2026", "01", "01", name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        meta = {"timestamp": utc(self.d1), "type": "session_meta", "payload": {"id": "s1", "cwd": cwd}}
+        with open(p, "w") as f:
+            for r in [meta] + rows:
+                f.write(json.dumps(r) + "\n")
+        return p
+
+    def cursor_user(self, day, text, hour=10):
+        wrapped = f"<timestamp>{cursor_ts(day, hour)}</timestamp>\n<user_query>{text}</user_query>"
+        return {"role": "user", "message": {"content": [{"type": "text", "text": wrapped}]}}
+
+    def cursor_file(self, rows, slug="Users-me-Work", chat="c1", subagents=False):
+        base = os.path.join(self.cursor_projects, slug, "agent-transcripts", chat)
+        if subagents:
+            base = os.path.join(base, "subagents")
+        os.makedirs(base, exist_ok=True)
+        p = os.path.join(base, chat + ".jsonl")
+        with open(p, "w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+        return p
+
+    def test_codex_turns_merges_response_and_event_streams_without_doubling(self):
+        m = self.module()
+        rows = [
+            {"timestamp": utc(self.d1), "type": "session_meta", "payload": {"id": "s1", "cwd": "/Users/me/Work"}},
+            self.codex_msg(self.d1, "book Dana"),
+            self.codex_event(self.d1, "book Dana"),                                   # mirror of the row above
+            self.codex_msg(self.d1, "Booked", role="assistant"),
+            self.codex_event(self.d1, "Booked", what="agent_message"),                # mirror
+            self.codex_event(self.d1, "narration only in events", what="agent_message"),
+            self.codex_msg(self.d1, "book Dana", hour=16),                            # said again: a real second turn
+            self.codex_msg(self.d1, "standing instructions", role="developer"),
+            self.codex_msg(self.d1, "<environment_context>cwd</environment_context>"),
+            {"timestamp": utc(self.d1), "type": "response_item", "payload": {"type": "reasoning", "summary": []}},
+            {"timestamp": utc(self.d1), "type": "response_item",
+             "payload": {"type": "function_call", "name": "shell", "arguments": "{}"}},
+        ]
+        got = list(m.codex_turns(blob(rows)))
+        self.assertEqual([(d, w, t) for d, w, _, t in got], [
+            (self.d1, "U", "book Dana"),
+            (self.d1, "A", "Booked"),
+            (self.d1, "A", "narration only in events"),
+            (self.d1, "U", "book Dana"),
+        ])
+        self.assertEqual(got[0][2], utc(self.d1))
+        self.assertEqual(list(m.any_turns(blob(rows))), got)
+
+    def test_codex_turns_reads_event_only_files_and_text_lines(self):
+        m = self.module()
+        rows = [self.codex_event(self.d2, "only events ask"),
+                self.codex_event(self.d2, "only events answered", what="agent_message")]
+        fh = io.StringIO("".join(json.dumps(r) + "\n" for r in rows))
+        self.assertEqual([(d, w, t) for d, w, _, t in m.codex_turns(fh)],
+                         [(self.d2, "U", "only events ask"), (self.d2, "A", "only events answered")])
+
+    def test_cursor_turns_unwraps_query_and_dates_assistant_from_the_tag(self):
+        m = self.module()
+        rows = [
+            self.cursor_user(self.d1, "fix the login"),
+            {"role": "assistant", "message": {"content": [
+                {"type": "text", "text": "Fixed it"}, {"type": "tool_use", "name": "Shell", "input": {}}]}},
+            {"type": "turn_ended", "status": "success"},
+            {"role": "user", "message": {"content": [{"type": "text", "text": "<user_info>context only</user_info>"}]}},
+            {"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {}}]}},
+            {"role": "system", "message": {"content": [{"type": "text", "text": "not a turn"}]}},
+        ]
+        got = list(m.cursor_turns(blob(rows)))
+        self.assertEqual([(d, w, t) for d, w, _, t in got], [(self.d1, "U", "fix the login"), (self.d1, "A", "Fixed it")])
+        self.assertEqual(got[0][2], got[1][2])  # assistant turns inherit the user tag's time
+        expected = dt.datetime.combine(dt.date.fromisoformat(self.d1), dt.time(10)).astimezone().isoformat()
+        self.assertEqual(got[0][2], expected)
+        self.assertEqual(list(m.any_turns(blob(rows))), got)
+
+    def test_cursor_turns_fallback_ts_and_legacy_txt(self):
+        m = self.module()
+        plain = [{"role": "user", "message": {"content": [{"type": "text", "text": "plain ask"}]}},
+                 {"role": "assistant", "message": {"content": "plain answer"}}]
+        self.assertEqual([(d, w, t) for d, w, _, t in m.cursor_turns(blob(plain))], [])
+        self.assertEqual([(d, w, t) for d, w, _, t in m.cursor_turns(blob(plain), fallback_ts=utc(self.d2))],
+                         [(self.d2, "U", "plain ask"), (self.d2, "A", "plain answer")])
+        legacy = (f"user:\n<timestamp>{cursor_ts(self.d1)}</timestamp>\n<user_query>legacy ask</user_query>\n"
+                  "assistant:\nlegacy answer\n[Tool call] Shell\n  command=x\n").encode()
+        self.assertEqual([(d, w, t) for d, w, _, t in m.cursor_turns(io.BytesIO(legacy))],
+                         [(self.d1, "U", "legacy ask"), (self.d1, "A", "legacy answer")])
+
+    def test_fill_covers_codex_and_cursor_logs_for_this_project_only(self):
+        self.transcript("a.jsonl", [user(self.d1, "claude ask")])
+        self.codex_file([self.codex_msg(self.d1, "codex ask")])
+        self.codex_file([self.codex_msg(self.d1, "other project ask")], cwd="/Users/me/Other", name="rollout-b.jsonl")
+        self.cursor_file([self.cursor_user(self.d1, "cursor ask"),
+                          {"role": "assistant", "message": {"content": [{"type": "text", "text": "cursor done"}]}}])
+        self.cursor_file([self.cursor_user(self.d1, "other cursor ask")], slug="Users-me-Other")
+        self.cursor_file([self.cursor_user(self.d1, "subagent ask")], chat="sub1", subagents=True)
+        r = self.run_cmd("fill", self.proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"{self.d1} | Day from 3 asks", read(self.memfile))
+
+    def test_recall_searches_codex_and_cursor_logs(self):
+        self.codex_file([self.codex_msg(self.d1, "invoice 002 from codex")])
+        self.cursor_file([self.cursor_user(self.d2, "cursor follow-up"),
+                          {"role": "assistant", "message": {"content": [{"type": "text", "text": "invoice 002 reply"}]}}])
+        r = self.run_cmd("recall", "invoice", "--project", self.proj)
+        self.assertLess(r.stdout.index("reply"), r.stdout.index("from codex"))  # newest first
+        r = self.run_cmd("recall", "invoice", "--day", self.d1, "--project", self.proj)
+        self.assertIn("from codex", r.stdout)
+        self.assertNotIn("reply", r.stdout)
 
 
 class Pieces(Base):

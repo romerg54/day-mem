@@ -6,6 +6,7 @@
   daymem.py session-start                  hook: print the memory, start a background fill if needed
   daymem.py checkpoint                     hook (Stop/PreCompact/SessionEnd): note the chat so far, when worth it
   daymem.py fill <project_dir>             seed once (claude-mem, memory files), summarize days, roll up
+                                             day lines and recall cover Claude Code, Codex and Cursor chats
   daymem.py import-claude-mem [--all]      bring in history from a claude-mem database
   daymem.py recall <words> [options]       exact words from past chats, no model call
   daymem.py show [project_dir]             print the memory file
@@ -14,6 +15,7 @@
 recall options: --day YYYY-MM-DD   --project <project_dir>   --max <chars>
 """
 import datetime as dt
+import itertools
 import json
 import os
 import re
@@ -28,6 +30,11 @@ CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")  #
 STORE = os.environ.get("DAYMEM_STORE", os.path.join(CONFIG, "day-mem"))
 PROJECTS = os.environ.get("DAYMEM_PROJECTS", os.path.join(CONFIG, "projects"))
 CLAUDE_MEM_DB = os.environ.get("DAYMEM_CLAUDE_MEM_DB", "")  # set to pin one database; otherwise they are found
+CODEX_HOME = os.path.expanduser(os.environ.get("DAYMEM_CODEX_HOME") or os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex"))
+CURSOR_HOME = os.path.expanduser(os.environ.get("DAYMEM_CURSOR_HOME") or os.path.join(HOME, ".cursor"))
+CURSOR_PROJECTS = os.path.expanduser(os.environ.get("DAYMEM_CURSOR_PROJECTS")
+                                     or (os.path.join(os.environ["CURSOR_DATA_DIR"], "projects") if os.environ.get("CURSOR_DATA_DIR")
+                                         else os.path.join(CURSOR_HOME, "projects")))
 KEEP_DAYS = int(os.environ.get("DAYMEM_KEEP_DAYS", "7"))       # day lines older than this fold into a week line
 KEEP_WEEKS = int(os.environ.get("DAYMEM_KEEP_WEEKS", "8"))     # week lines older than this fold into a month line
 LOOKBACK = int(os.environ.get("DAYMEM_LOOKBACK", "7"))         # never summarize chats further back on its own
@@ -39,6 +46,7 @@ MAX_LINE = 220
 MAX_NOTE = 320
 CHILD = "DAYMEM_CHILD"     # set on our own claude -p so its hooks do nothing
 SKIP_PREFIXES = ("This session is being continued", "<command-name>", "<local-command", "Caveat:")
+OTHER_SKIP_PREFIXES = ("<environment_context", "<permissions", "# AGENTS.md instructions", "<user_info>")
 KEY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}|\d{4}-W\d{2}|\d{4}-\d{2}) \| (.+)$")
 META_RE = re.compile(r"^# ([a-z-]+): (.+)$")
 NOTE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) \| (.+)$")
@@ -266,19 +274,372 @@ def turns(fh):
             yield day, ("U" if o["type"] == "user" else "A"), ts, t
 
 
+def _iso_ts(v):
+    """ISO timestamp string from an ISO string or an epoch second/millisecond number, else ''."""
+    if isinstance(v, bool) or v is None:
+        return ""
+    if isinstance(v, (int, float)):
+        return dt.datetime.fromtimestamp(v / 1000 if v > 1e11 else v, dt.timezone.utc).isoformat() if v else ""
+    return v if isinstance(v, str) else ""
+
+
+def _content_text(content, types=("text",)):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        out = []
+        for b in content:
+            if isinstance(b, str):
+                out.append(b)
+            elif isinstance(b, dict) and isinstance(b.get("text"), str) and b.get("type", "text") in types:
+                out.append(b["text"])
+        return "\n".join(x for x in out if x)
+    return ""
+
+
+def _bad_text(t):
+    s = t.lstrip()
+    return not s or s.startswith(SKIP_PREFIXES + OTHER_SKIP_PREFIXES)
+
+
+def _codex_row(o, payload):
+    """(who, ts, text, 'r'|'e') for one Codex record, or None. 'r' = response_item, 'e' = event_msg mirror."""
+    ts = _iso_ts(o.get("timestamp") or payload.get("timestamp"))
+    typ, ptype = o.get("type"), payload.get("type")
+    if typ == "response_item" and ptype == "message":
+        role = payload.get("role")
+        if role not in ("user", "assistant"):
+            return None  # developer/system items are injected instructions, not a turn
+        return ("U" if role == "user" else "A"), ts, \
+            _content_text(payload.get("content"), ("text", "input_text", "output_text")), "r"
+    if typ == "event_msg" and ptype in ("user_message", "agent_message"):
+        text = payload.get("message") or payload.get("text") or ""
+        return ("U" if ptype == "user_message" else "A"), ts, text if isinstance(text, str) else "", "e"
+    if typ == "message":  # bare legacy record, no envelope or payload
+        role = o.get("role") or payload.get("role")
+        if role not in ("user", "assistant"):
+            return None
+        return ("U" if role == "user" else "A"), ts, \
+            _content_text(o.get("content", payload.get("content")), ("text", "input_text", "output_text")), "r"
+    return None
+
+
+def codex_turns(fh):
+    """Codex rollout JSONL (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl): same yield contract as turns().
+
+    A rollout carries the conversation twice: response_item messages and event_msg mirrors of them.
+    Reading both would double every turn, so occurrences are merged: the nth identical (who, text) from
+    either stream is yielded once. Text present in only one stream (event-only commentary, response-only
+    queued input) still comes through, and a person repeating themselves keeps both turns."""
+    rows = []
+    for raw in fh:
+        line = raw.encode() if isinstance(raw, str) else raw
+        if b"message" not in line:  # tool output, reasoning and bookkeeping dominate: skip unparsed
+            continue
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(o, dict):
+            continue
+        payload = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+        r = _codex_row(o, payload)
+        if not r:
+            continue
+        who, ts, text, src = r
+        text = text.strip()
+        if _bad_text(text):
+            continue
+        rows.append((who, ts, text, src))
+    seen, emitted = {}, {}
+    for who, ts, text, src in rows:
+        key = (who, text)
+        seen[(src, key)] = seen.get((src, key), 0) + 1
+        if emitted.get(key, 0) >= seen[(src, key)]:
+            continue  # this occurrence already came through the other stream
+        day = local_day(ts)
+        if not day:
+            continue
+        emitted[key] = emitted.get(key, 0) + 1
+        yield day, who, ts, text
+
+
+_CURSOR_TS_RE = re.compile(
+    r"([A-Za-z]{3,9})\.?,?\s+(\d{1,2}),\s+(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|am|pm)?"
+    r"(?:\s*\(UTC\s*([+-])\s*(\d{1,2})(?::(\d{2}))?\)|\s*\(UTC\))?")
+_CURSOR_MONTHS = {m: i + 1 for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
+
+
+def _cursor_ts(s):
+    """Parse Cursor's '<timestamp>Monday, Oct 5, 2026, 5:32 PM (UTC-4)</timestamp>' body to ISO, else ''."""
+    m = _CURSOR_TS_RE.search(s or "")
+    if not m or m.group(1)[:3].lower() not in _CURSOR_MONTHS:
+        return ""
+    mon, day, year, hh, mm, ss, ampm, sign, oh, om = m.groups()
+    hh = int(hh)
+    if ampm and ampm.lower() == "pm" and hh < 12:
+        hh += 12
+    elif ampm and ampm.lower() == "am" and hh == 12:
+        hh = 0
+    tz = None
+    if sign:
+        off = dt.timedelta(hours=int(oh), minutes=int(om or 0))
+        tz = dt.timezone(-off if sign == "-" else off)
+    elif "(UTC)" in s:
+        tz = dt.timezone.utc
+    try:
+        return dt.datetime(int(year), _CURSOR_MONTHS[mon[:3].lower()], int(day), hh, int(mm), int(ss or 0),
+                           tzinfo=tz).isoformat()
+    except ValueError:
+        return ""
+
+
+def _cursor_user(text):
+    """(query text or None if context-only, ts from the wrapper tag or '')."""
+    tag = re.search(r"<timestamp>(.*?)</timestamp>", text, re.S)
+    ts = _cursor_ts(tag.group(1)) if tag else ""
+    m = re.search(r"<user_query>(.*?)</user_query>", text, re.S)
+    if m:
+        return m.group(1).strip(), ts
+    if "<user_info>" in text or "<system_reminder>" in text:
+        return None, ts
+    rest = re.sub(r"<timestamp>.*?</timestamp>", "", text, flags=re.S).strip() if "<timestamp>" in text else text.strip()
+    return (rest or None), ts
+
+
+def _cursor_assistant_text(text):
+    """Legacy .txt assistant blocks: drop [Thinking]/[Tool call]/[Tool result] markers and their indented bodies."""
+    out, skipping = [], False
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith(("[Thinking]", "[Tool call]", "[Tool result]")):
+            skipping = True
+            continue
+        if skipping and (not s or line[:1] in (" ", "\t")):
+            continue
+        skipping = False
+        out.append(line)
+    return "\n".join(out).strip()
+
+
+def cursor_turns(fh, fallback_ts=""):
+    """Cursor agent transcripts (~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>.jsonl, plus the legacy
+    flat .txt layout): same yield contract as turns(). Lines carry no timestamp of their own except the
+    <timestamp> tag wrapped around each user query, so assistant turns inherit the last tag seen;
+    fallback_ts (the file's mtime, from messages()) dates lines before any tag."""
+    last = _iso_ts(fallback_ts)
+    pending = None  # [who, lines] of a legacy .txt block, flushed at the next header or EOF
+
+    def row(who, text, ts_hint=""):
+        nonlocal last
+        if who == "U":
+            text, wrapped = _cursor_user(text)
+            if wrapped:
+                last = wrapped
+            if text is None:
+                return None
+        ts = _iso_ts(ts_hint) or last
+        day = local_day(ts) if ts else None
+        text = text.strip()
+        if day and text and text != "[REDACTED]" and not _bad_text(text):
+            return day, who, ts, text
+        return None
+
+    def flush():
+        nonlocal pending
+        if not pending:
+            return None
+        who, lines = pending
+        pending = None
+        text = "\n".join(lines)
+        return row(who, _cursor_assistant_text(text) if who == "A" else text)
+
+    for raw in fh:
+        s = raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else raw
+        stripped = s.strip()
+        if stripped in ("user:", "assistant:"):
+            r = flush()
+            if r:
+                yield r
+            pending = ["U" if stripped == "user:" else "A", []]
+            continue
+        if pending is not None and not stripped.startswith("{"):
+            pending[1].append(s.rstrip("\n"))
+            continue
+        r = flush()
+        if r:
+            yield r
+        if not stripped.startswith("{"):
+            continue
+        try:
+            o = json.loads(s)
+        except ValueError:
+            continue
+        if not isinstance(o, dict) or o.get("type") in ("turn_ended", "metadata"):
+            continue
+        msg = o.get("message") if isinstance(o.get("message"), (dict, str)) else None
+        role = o.get("role") or (msg.get("role") if isinstance(msg, dict) else None)
+        who = {"user": "U", "assistant": "A"}.get(role)
+        if not who:  # bubble-shaped rows: type 1/'user' is the person, 2/'assistant'/'ai' the model
+            who = {1: "U", 2: "A", "1": "U", "2": "A", "user": "U", "ai": "A", "assistant": "A"}.get(o.get("type"))
+        if not who:
+            continue
+        content = msg.get("content") if isinstance(msg, dict) else msg
+        if content is None:
+            content = o.get("content", o.get("text", ""))
+        ts_hint = ""
+        for src in (o, msg if isinstance(msg, dict) else {}):
+            ts_hint = _iso_ts(src.get("timestamp") or src.get("createdAt") or src.get("created_at") or src.get("time"))
+            if ts_hint:
+                break
+        r = row(who, _content_text(content), ts_hint)
+        if r:
+            yield r
+    r = flush()
+    if r:
+        yield r
+
+
+def any_turns(fh, fallback_ts=""):
+    """turns() dispatching on the file's shape: Codex rollout, Cursor transcript, or Claude Code JSONL."""
+    it = iter(fh)
+    first = next((raw for raw in it if raw.strip()), None)
+    if first is None:
+        return
+    chained = itertools.chain([first], it)
+    s = first.decode("utf-8", "ignore") if isinstance(first, bytes) else first
+    stripped = s.strip()
+    if stripped in ("user:", "assistant:"):
+        yield from cursor_turns(chained, fallback_ts)
+        return
+    o = None
+    if stripped.startswith("{"):
+        try:
+            o = json.loads(s)
+        except ValueError:
+            o = None
+    if isinstance(o, dict):
+        if o.get("type") in ("session_meta", "response_item", "event_msg", "compacted"):
+            yield from codex_turns(chained)
+            return
+        if o.get("role") in ("user", "assistant") or o.get("type") in (1, 2, "ai"):
+            yield from cursor_turns(chained, fallback_ts)
+            return
+    yield from turns(chained)
+
+
+def _codex_cwd(path):
+    """The cwd recorded in a rollout's session_meta header (the project a Codex file belongs to), else ''."""
+    try:
+        with open(path, "rb") as f:
+            for i, raw in enumerate(f):
+                if i >= 20:
+                    break
+                if b'"cwd"' not in raw:
+                    continue
+                try:
+                    o = json.loads(raw)
+                except ValueError:
+                    continue
+                payload = o.get("payload") if isinstance(o, dict) else None
+                cwd = (payload.get("cwd") if isinstance(payload, dict) else None) or (o.get("cwd") if isinstance(o, dict) else None)
+                if cwd:
+                    return cwd
+    except OSError:
+        pass
+    return ""
+
+
+def codex_files(project_dir, since):
+    """Recent Codex rollouts for this project: session_meta.cwd must be the project (Claude Code's mangled
+    folder name for it is the basename of project_dir). Cold .jsonl.zst rollouts are skipped: the standard
+    library cannot read zstd."""
+    base = os.path.basename(project_dir.rstrip("/\\"))
+    for sub in ("sessions", "archived_sessions"):
+        for dirpath, _, names in os.walk(os.path.join(CODEX_HOME, sub)):
+            for name in sorted(names):
+                if not name.endswith(".jsonl"):
+                    continue
+                p = os.path.join(dirpath, name)
+                try:
+                    if os.path.getmtime(p) < since:
+                        continue
+                except OSError:
+                    continue
+                cwd = _codex_cwd(p)
+                if cwd and (mangle(cwd) == base or os.path.abspath(cwd) == os.path.abspath(project_dir)):
+                    yield p
+
+
+def _cursor_slugs(project_dir):
+    """Cursor project folder names that can mean this project: from Claude Code's mangled basename, and
+    from project_dir read as a plain working directory."""
+    slugs = [re.sub(r"-+", "-", os.path.basename(project_dir.rstrip("/\\"))).strip("-")]
+    full = re.sub(r"[^A-Za-z0-9]+", "-", os.path.abspath(project_dir)).strip("-")
+    if full not in slugs:
+        slugs.append(full)
+    return slugs
+
+
+def cursor_files(project_dir, since):
+    """Recent Cursor agent transcripts for this project. Subagent transcripts are skipped, as Claude Code
+    sidechains are skipped by turns()."""
+    roots = []
+    if os.path.basename(project_dir.rstrip("/\\")) == "agent-transcripts":
+        roots.append(project_dir)
+    elif os.path.isdir(os.path.join(project_dir, "agent-transcripts")):
+        roots.append(os.path.join(project_dir, "agent-transcripts"))
+    roots += [os.path.join(CURSOR_PROJECTS, slug, "agent-transcripts") for slug in _cursor_slugs(project_dir)]
+    seen = set()
+    for root in roots:
+        for dirpath, dirs, names in os.walk(root):
+            dirs[:] = [d for d in dirs if d != "subagents"]
+            for name in sorted(names):
+                if not name.endswith((".jsonl", ".txt")):
+                    continue
+                p = os.path.join(dirpath, name)
+                if p in seen:
+                    continue
+                seen.add(p)
+                try:
+                    if os.path.getmtime(p) < since:
+                        continue
+                except OSError:
+                    continue
+                yield p
+
+
 def messages(project_dir, since_day):
+    """Every recent turn for this project from all three agents: Claude Code transcripts in project_dir
+    (any shape found there), Codex rollouts whose cwd is this project, and Cursor agent transcripts for
+    this project's slug. Rows are (local_day, 'U'|'A', iso_ts, text), unordered across files."""
     since = time.mktime(dt.date.fromisoformat(since_day).timetuple())
+
+    def rows(path, reader):
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return
+        if mtime < since:
+            return
+        fallback = dt.datetime.fromtimestamp(mtime, dt.timezone.utc).isoformat()
+        with open(path, "rb") as f:
+            for row in reader(f, fallback):
+                if row[0] >= since_day:
+                    yield row
+
     try:
         names = os.listdir(project_dir)
     except OSError:
-        return
-    for name in names:
-        p = os.path.join(project_dir, name)
-        if name.endswith(".jsonl") and os.path.getmtime(p) >= since:
-            with open(p, "rb") as f:
-                for row in turns(f):
-                    if row[0] >= since_day:
-                        yield row
+        names = []
+    for name in sorted(names):
+        if name.endswith(".jsonl"):
+            yield from rows(os.path.join(project_dir, name), any_turns)
+    for p in codex_files(project_dir, since):
+        yield from rows(p, lambda f, fb: codex_turns(f))
+    for p in cursor_files(project_dir, since):
+        yield from rows(p, cursor_turns)
 
 
 def line_of(who, t):
@@ -288,14 +649,16 @@ def line_of(who, t):
 
 def collect(project_dir, days):
     want = set(days)
-    out = {d: [] for d in want}
+    timed = {d: [] for d in want}
     if want:
-        for day, who, _, t in messages(project_dir, min(want)):
+        for day, who, ts, t in messages(project_dir, min(want)):
             if day in want:
                 x = line_of(who, t)
                 if x:
-                    out[day].append(x)
-    return out
+                    timed[day].append((ts, x))
+    # Turns from three agents arrive file by file; put each day back in the order it happened.
+    return {d: [x for _, x in sorted(v, key=lambda z: local_dt(z[0]).timestamp() if local_dt(z[0]) else 0)]
+            for d, v in timed.items()}
 
 
 def _even(idx, items, budget):
@@ -776,6 +1139,8 @@ def doctor():
     n = len([f for f in os.listdir(STORE) if f.endswith('.md')]) if os.path.isdir(STORE) else 0
     print(f"memory folder: {STORE} ({n} files)")
     print(f"claude-mem databases: {', '.join(claude_mem_dbs(os.getcwd())) or 'none'}")
+    print(f"codex sessions: {os.path.join(CODEX_HOME, 'sessions') if os.path.isdir(os.path.join(CODEX_HOME, 'sessions')) else 'none'}")
+    print(f"cursor agent transcripts: {CURSOR_PROJECTS if os.path.isdir(CURSOR_PROJECTS) else 'none'}")
     try:
         print(f"test summary call: {ask('Reply with exactly: day-mem ok', 'ping')}")
     except Exception as e:

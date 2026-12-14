@@ -40,7 +40,7 @@ notes from chats not yet folded into a day line:
 | Last 8 weeks | One line per week | The week's day lines |
 | Older | One line per month | The month's week lines |
 
-Nothing is thrown away. Every line that gets folded into a shorter one moves to `<folder>.archive.md`, and the full chats stay where Claude Code keeps them.
+Nothing is thrown away. Every line that gets folded into a shorter one moves to `<folder>.archive.md`, and the full chats stay where each agent keeps them: day lines and `recall` read Claude Code transcripts, Codex rollout logs (`~/.codex/sessions/`, matched by the session's working directory) and Cursor agent transcripts (`~/.cursor/projects/<folder>/agent-transcripts/`), so one memory covers work done in any of them.
 
 ## Why it is cheap
 
@@ -110,7 +110,7 @@ python3 <plugin>/scripts/daymem.py doctor                        # check that su
 
 Memory lives next to your Claude Code config, so a bot that runs with its own `CLAUDE_CONFIG_DIR` keeps its own memory too.
 
-Settings (env vars): `DAYMEM_KEEP_DAYS` (7), `DAYMEM_KEEP_WEEKS` (8), `DAYMEM_NOTE_EVERY` (25000 characters), `DAYMEM_LOOKBACK` (7), `DAYMEM_MODEL` (haiku), `DAYMEM_STORE` (`~/.claude/day-mem`).
+Settings (env vars): `DAYMEM_KEEP_DAYS` (7), `DAYMEM_KEEP_WEEKS` (8), `DAYMEM_NOTE_EVERY` (25000 characters), `DAYMEM_LOOKBACK` (7), `DAYMEM_MODEL` (haiku), `DAYMEM_STORE` (`~/.claude/day-mem`), `DAYMEM_CODEX_HOME` (`$CODEX_HOME` or `~/.codex`), `DAYMEM_CURSOR_PROJECTS` (`~/.cursor/projects`).
 
 ## Files
 
@@ -135,7 +135,6 @@ Ideas we want help with. Each one is an open issue, and several are labeled **go
 - Windows CI, plus a PowerShell-friendly hook command
 - A shared "everything I did today" line across all folders
 - Export memory to Obsidian or Markdown journals
-- Read Codex and Cursor chat logs, not only Claude Code's
 
 ## Contributing
 
