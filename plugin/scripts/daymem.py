@@ -9,6 +9,7 @@
   daymem.py import-claude-mem [--all]      bring in history from a claude-mem database
   daymem.py recall <words> [options]       exact words from past chats, no model call
   daymem.py show [project_dir]             print the memory file
+  daymem.py export <dir>                   export this project's Markdown journal
   daymem.py doctor                         check that summaries work on this machine
 
 recall options: --day YYYY-MM-DD   --project <project_dir>   --max <chars>
@@ -786,6 +787,46 @@ def doctor():
     return 0 if ok else 1
 
 
+def export_markdown(directory):
+    """Write calendar notes from summaries only, without invoking the model."""
+    path = mem_path(mangle(os.getcwd()))
+    entries, _ = load(side(path, ".archive.md"))
+    current, _ = load(path)
+    entries.update(current)
+    if not entries:
+        print("no memory yet")
+        return 0
+
+    # Recent days and weeks may not have been rolled up yet. Create an
+    # index for each missing parent so the upward links always resolve.
+    parents, children = {}, {}
+    for level, parent_of in (("day", week_key), ("week", week_month)):
+        for key in sorted(entries):
+            if kind(key) == level:
+                parent = parent_of(key)
+                entries.setdefault(parent, "")
+                parents[key] = parent
+                children.setdefault(parent, []).append(key)
+
+    files = {k: os.path.join(directory, k + ".md") for k in entries}
+    os.makedirs(directory, exist_ok=True)
+    for dest in files.values():
+        if os.path.lexists(dest):
+            raise FileExistsError(f"refusing to overwrite {dest}")
+    for key, dest in files.items():
+        with open(dest, "x", encoding="utf-8") as f:
+            f.write(f"# {key}\n\n")
+            if key in parents:
+                parent = parents[key]
+                f.write(f"[{parent}]({parent}.md)\n\n")
+            if entries[key]:
+                f.write(redact(entries[key]) + "\n\n")
+            for child in children.get(key, []):
+                f.write(f"- [{child}]({child}.md)\n")
+    print(f"exported {len(files)} notes to {directory}")
+    return 0
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd in ("session-start", "checkpoint"):
@@ -820,6 +861,15 @@ def main(argv):
         return 0
     if cmd == "recall":
         return recall(argv[2:])
+    if cmd == "export":
+        if len(argv) != 3:
+            print("usage: export <dir>", file=sys.stderr)
+            return 1
+        try:
+            return export_markdown(argv[2])
+        except (OSError, ValueError) as exc:
+            print(f"day-mem: export: {exc}", file=sys.stderr)
+            return 1
     if cmd == "show":
         p = mem_path(argv[2] if len(argv) > 2 else os.path.join(PROJECTS, mangle(os.getcwd())))
         sys.stdout.write(open(p, encoding="utf-8").read() if os.path.exists(p) else "no memory yet\n")

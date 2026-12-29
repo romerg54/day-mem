@@ -103,6 +103,42 @@ class Base(unittest.TestCase):
             os.environ["PATH"] = self.saved_path
 
 
+class Export(Base):
+    def setUp(self):
+        super().setUp()
+        self.dm = self.module()
+        self.path = self.dm.mem_path(self.dm.mangle(os.getcwd()))
+        self.out = os.path.join(self.tmp, "journal")
+
+    def test_calendar_links_include_archive_and_prefer_current_entries(self):
+        self.dm.save(self.path, {"2025-01": "January", "2024-12-30": "Edited café"}, {"cursor": "internal"})
+        self.dm.archive(self.path, [("2024-12-30", "Older"), ("2025-W01", "Week one")])
+        proc = self.run_cmd("export", self.out)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(sorted(os.listdir(self.out)), ["2024-12-30.md", "2025-01.md", "2025-W01.md"])
+        day = read(os.path.join(self.out, "2024-12-30.md"))
+        self.assertIn("Edited café", day)
+        self.assertNotIn("Older", day)
+        self.assertNotIn("internal", day)
+        self.assertIn("[2025-W01](2025-W01.md)", day)
+        week = read(os.path.join(self.out, "2025-W01.md"))
+        self.assertIn("Week one", week)
+        self.assertIn("[2025-01](2025-01.md)", week)
+        self.assertIn("January", read(os.path.join(self.out, "2025-01.md")))
+        self.assertEqual(self.ncalls(), 0)
+
+    def test_pending_rollups_link_to_indexes_and_preserve_edited_notes(self):
+        self.dm.save(self.path, {"2026-04-02": "Draft"}, {})
+        self.assertEqual(self.run_cmd("export", self.out).returncode, 0)
+        week = os.path.join(self.out, "2026-W14.md")
+        self.assertIn("[2026-04-02](2026-04-02.md)", read(week))
+        self.assertIn("[2026-W14](2026-W14.md)", read(os.path.join(self.out, "2026-04.md")))
+        with open(week, "w", encoding="utf-8") as f:
+            f.write("My edits")
+        self.assertNotEqual(self.run_cmd("export", self.out).returncode, 0)
+        self.assertEqual(read(week), "My edits")
+
+
 class Fill(Base):
     def test_one_line_per_finished_day_and_checked_marker(self):
         self.transcript("a.jsonl", [

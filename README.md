@@ -102,11 +102,14 @@ Uninstall: `claude plugin uninstall day-mem@day-mem`. Your memory stays in `~/.c
 
 ```sh
 python3 <plugin>/scripts/daymem.py show                          # this folder's memory
+python3 <plugin>/scripts/daymem.py export ./journal              # local Markdown notes
 python3 <plugin>/scripts/daymem.py recall "invoice 002" --day 2026-12-11
 python3 <plugin>/scripts/daymem.py fill ~/.claude/projects/<folder>   # summarize missing days now
 DAYMEM_LOOKBACK=30 python3 <plugin>/scripts/daymem.py fill <dir>      # start with more history
 python3 <plugin>/scripts/daymem.py doctor                        # check that summaries work here
 ```
+
+`export` writes one note per day, ISO week and month from this folder's memory and archive. Open the output folder in Obsidian or any Markdown reader. A day links to its week, and a week to the month containing its Thursday. Periods without a summary are indexes. No chats are read and no model is called. Choose a fresh directory for each export: existing notes are never overwritten.
 
 Memory lives next to your Claude Code config, so a bot that runs with its own `CLAUDE_CONFIG_DIR` keeps its own memory too.
 
@@ -134,7 +137,6 @@ Ideas we want help with. Each one is an open issue, and several are labeled **go
 - `/day-mem` slash command to show or edit memory from inside Claude Code
 - Windows CI, plus a PowerShell-friendly hook command
 - A shared "everything I did today" line across all folders
-- Export memory to Obsidian or Markdown journals
 - Read Codex and Cursor chat logs, not only Claude Code's
 
 ## Contributing
